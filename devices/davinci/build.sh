@@ -15,20 +15,28 @@ kernel)
     WIFI_OBJECT="$ROOT/xnu-deps/build/ath10k/out/ath10k.o" ./xnu-build.sh -j"${JOBS:-8}"
     ;;
 loader) ./xnuloader/build.sh ;;
-images|wifi-images|gpu-images)
+images|wifi-images|gpu-images|gpu-air-images)
     jobs="$ROOT/devices/davinci/davinci.jobs"
     gl=1
-    if [[ $1 == gpu-images ]]; then
+    if [[ $1 == gpu-images || $1 == gpu-air-images ]]; then
         for name in a618_gmu.bin a630_sqe.fw a615_zap.mdt; do
             if [[ ! -s fw-gpu/$name ]]; then
                 echo "Missing local davinci firmware: fw-gpu/$name" >&2
                 exit 1
             fi
         done
+        if [[ -n ${PREBUILT:-} ]] || ! command -v ld64 >/dev/null; then
+            echo "GPU validation requires freshly built diagnostics; configure xnu-env.sh and clear PREBUILT" >&2
+            exit 1
+        fi
         jobs="$ROOT/devices/davinci/davinci-gpu.jobs"
         # Test the GPU from the demo process without assigning it to the compositor.
         gl=test
         export FLASHBOOT=prepared SYSTEM=1
+        if [[ $1 == gpu-air-images ]]; then
+            AIR=1 bash tools/mk-mesa.sh
+            jobs="$ROOT/devices/davinci/davinci-gpu-air.jobs"
+        fi
     fi
     if [[ $1 == wifi-images ]]; then
         : "${MPSS_FW:?Set MPSS_FW to the local davinci firmware directory}"
@@ -60,5 +68,5 @@ wifi-run)
     ./xl run
     ;;
 run) ./xl run ;;
-*) echo "usage: $0 {kernel|loader|images|wifi-images|gpu-images|boot|run|wifi-run|gpu-run}" >&2; exit 2 ;;
+*) echo "usage: $0 {kernel|loader|images|wifi-images|gpu-images|gpu-air-images|boot|run|wifi-run|gpu-run}" >&2; exit 2 ;;
 esac

@@ -47,3 +47,5 @@ bash devices/davinci/build.sh gpu-run
 ```
 
 Il log mostra in ordine il chip ID esposto da HakiosGPU, il risultato del triangolo OpenGL ES offscreen e il risultato della prova Metal. OpenGL ES passa solo con un renderer Adreno 618, zero errori GL e campioni attesi per sfondo e triangolo. Sul branch attuale la prova Metal serve a rilevare l'assenza del plug-in o a collaudarlo quando verrà integrato.
+
+Per aggiungere anche la prova del compilatore shader, usare `bash devices/davinci/build.sh gpu-air-images` per costruire l'immagine. Il profilo usa il traduttore AIR → NIR già presente nel progetto e chiede a Gallium/freedreno di compilare ed eseguire `clearFragment01` dalla libreria iOS locale. Verificare che il log `air_run` riporti Adreno 618/FD618 e il risultato del readback descritto in `userland/rc.jobs.air`. Questo esercita il percorso degli shader AIR e il test Metal successivo verifica separatamente la disponibilità dell'API.

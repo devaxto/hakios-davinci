@@ -1548,16 +1548,23 @@ zap_header(uint64_t *phys)
 	if (zap_mdt == NULL && (zap_mdt = fw_file(FW_ZAP ".mdt", &zap_mdt_size)) == NULL) {
 		return false;
 	}
-	/* a 32-bit ELF: the count of segments at 44, their table at 52, 32 bytes each */
-	segments = zap_mdt_size >= 52 ? zap_mdt[44] | zap_mdt[45] << 8 : 0;
-	if (memcmp(zap_mdt, "\177ELF\1", 5) != 0 || segments < 2 || segments > 16 || zap_mdt_size < 52 + 32 * segments ||
-	    zap_mdt_size > PAGE_SIZE) {
-		printf("adreno: %u: that is not such a header (%02x %02x %02x %02x, %u segments, %llu bytes)\n", step,
-		    zap_mdt[0], zap_mdt[1], zap_mdt[2], zap_mdt[3], segments, zap_mdt_size);
+	/* ELF32 little-endian: segment count at 44, table at 52, 32 bytes per entry. */
+	if (zap_mdt_size < 52 || zap_mdt_size > PAGE_SIZE ||
+	    memcmp(zap_mdt, "\177ELF\1\1", 6) != 0) {
+		printf("adreno: %u: invalid zap ELF header (%llu bytes)\n", step, zap_mdt_size);
+		return false;
+	}
+	segments = zap_mdt[44] | zap_mdt[45] << 8;
+	if (segments < 2 || segments > 16 || zap_mdt_size < 52 + 32 * segments) {
+		printf("adreno: %u: invalid zap segment table (%u segments, %llu bytes)\n",
+		    step, segments, zap_mdt_size);
 		return false;
 	}
 	if (zap_meta != 0) {
 		volatile uint8_t *low = (volatile uint8_t *)ml_io_map_wcomb(zap_meta, PAGE_SIZE);
+		if (low == NULL) {
+			return false;
+		}
 		for (uint64_t i = 0; i < PAGE_SIZE; i++) {
 			low[i] = i < zap_mdt_size ? zap_mdt[i] : 0;
 		}
@@ -2510,12 +2517,6 @@ loadable(const struct elf32_phdr *segment)
 	return segment->type == ELF_PT_LOAD && (segment->flags & (7u << 24)) != MDT_TYPE_HASH && segment->memsz != 0;
 }
 
-/*
- * Whether there is a zap shader or not, the steps go on: ios-surya's A618 (same SoC, same
- * firmware) ran its command processor's commands with none ever loaded, so this kernel may well
- * do without TrustZone here. Step 21 then leaves secure mode only if a zap shader is there to
- * ask, and otherwise just tries the memory write.
- */
 static bool
 step_zap_load(void)
 {
@@ -2526,10 +2527,7 @@ step_zap_load(void)
 		printf("adreno: %u: no zap shader (adreno_zap=0): the 3D core stays as it starts\n", step);
 		return true;
 	}
-	if (!zap_load()) {
-		printf("adreno: %u: NO ZAP SHADER; going on without one, as ios-surya's A618 runs commands without one\n", step);
-	}
-	return true;
+	return zap_load();
 }
 
 static bool
@@ -2578,17 +2576,19 @@ zap_load(void)
 	    "TrustZone to authenticate and run it");
 	if (scm("to take the zap shader's signature", SCM_64 | SCM_SIP | SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_GPU,
 	    header, 0, &answer) != 0 || answer != 0) {
-		printf("adreno: %u: TrustZone does not take the signature (%#llx): taken to mean that it keeps a zap shader from "
-		    "before, which is used as it is\n", step, answer);
-		zap_is_loaded = true;
-		return true;
+		printf("adreno: %u: TrustZone rejected the zap header (%#llx)\n", step, answer);
+		return false;
 	}
 	if (scm("where the image will be", SCM_64 | SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_GPU, ZAP_MEMORY,
 	    high - low, &answer) != 0 || answer != 0) {
 		printf("adreno: %u: TrustZone does not take the place (%#llx)\n", step, answer);
-		return false;
+		goto unload;
 	}
 	memory = (volatile uint8_t *)ml_io_map_wcomb(ZAP_MEMORY, ZAP_MEMORY_SIZE);
+	if (memory == NULL) {
+		printf("adreno: %u: cannot map reserved zap memory\n", step);
+		goto unload;
+	}
 	for (uint32_t i = 0; i < ZAP_MEMORY_SIZE; i++) {
 		memory[i] = 0;
 	}
@@ -2604,7 +2604,7 @@ zap_load(void)
 		snprintf(name, sizeof(name), FW_ZAP ".b%02u", i);
 		data = fw_file(name, &size);
 		if (data == NULL || size < segment.filesz || segment.filesz > segment.memsz) {
-			return false;
+			goto unload;
 		}
 		printf("adreno: %u: about to write %u bytes of %s at %#llx\n", step, segment.filesz, name,
 		    ZAP_MEMORY + segment.paddr - low);
@@ -2618,11 +2618,17 @@ zap_load(void)
 	if (scm("to authenticate the zap shader and run it", SCM_64 | SCM_SIP | SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_GPU, 0,
 	    0, &answer) != 0 || answer != 0) {
 		printf("adreno: %u: TrustZone does not authenticate the zap shader (%#llx)\n", step, answer);
-		return false;
+		goto unload;
 	}
 	printf("adreno: %u: TRUSTZONE HAS AUTHENTICATED AND STARTED THE ZAP SHADER\n", step);
 	zap_is_loaded = true;
 	return true;
+
+unload:
+	if (!zap_unload()) {
+		printf("adreno: %u: could not release the failed zap image\n", step);
+	}
+	return false;
 }
 
 /* ---- step 20: the 3D core's registers, its command processor started, its first command ------------------- */
@@ -3093,7 +3099,7 @@ davinci_gpu_report(const char *why)
 static bool
 gpu_keep(void)
 {
-	if (!core_runs) {
+	if (!core_runs || !zap_is_loaded) {
 		return false;
 	}
 	gpu_free[0].start = GPU_ADDRESSES_START;

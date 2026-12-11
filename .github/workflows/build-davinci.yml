@@ -42,6 +42,9 @@ jobs:
           git ls-files '*.sh' xl 'xnu-deps/host/bin/*' '*.py' | xargs -r chmod +x
           git ls-files '*.patch' | xargs -r sed -i 's/\r$//'
 
+      - name: Check Adreno 618 GPU address allocation
+        run: python3 tools/check-davinci-gpu.py
+
       - name: Install host dependencies
         run: |
           sudo apt-get update

@@ -2947,6 +2947,9 @@ davinci_gpu_parameter(uint32_t which, uint64_t *value)
 uint64_t
 davinci_gpu_address(uint64_t size)
 {
+	if (size == 0 || size > GPU_ADDRESSES_SIZE) {
+		return 0;
+	}
 	size = (size + GPU_ADDRESS_GRANULE - 1) & ~(GPU_ADDRESS_GRANULE - 1);
 	for (unsigned i = 0; i < gpu_free_count; i++) {
 		if (gpu_free[i].size >= size) {
@@ -2968,8 +2971,23 @@ davinci_gpu_address_free(uint64_t address, uint64_t size)
 {
 	unsigned at;
 
+	const uint64_t limit = GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE;
+
+	if (size == 0 || size > GPU_ADDRESSES_SIZE ||
+	    address < GPU_ADDRESSES_START || address >= limit ||
+	    (address & (GPU_ADDRESS_GRANULE - 1)) != 0) {
+		return;
+	}
 	size = (size + GPU_ADDRESS_GRANULE - 1) & ~(GPU_ADDRESS_GRANULE - 1);
+	if (size > limit - address) {
+		return;
+	}
 	for (at = 0; at < gpu_free_count && gpu_free[at].start < address; at++) {
+	}
+	/* Keep the free list disjoint even if cleanup reports a range twice. */
+	if ((at > 0 && gpu_free[at - 1].start + gpu_free[at - 1].size > address) ||
+	    (at < gpu_free_count && address + size > gpu_free[at].start)) {
+		return;
 	}
 	if (at > 0 && gpu_free[at - 1].start + gpu_free[at - 1].size == address) {
 		gpu_free[at - 1].size += size;
@@ -3047,6 +3065,10 @@ davinci_gpu_last(void)
 uint32_t
 davinci_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 {
+	/* Leave the ring's reserved word free and bound the arithmetic before multiplying. */
+	if (count == 0 || count > (RING_WORDS - 1 - 16) / 4) {
+		return 0;
+	}
 	uint32_t wanted = 16 + 4 * count, room = 0;
 
 	for (int i = 0; i < 20000; i++) {

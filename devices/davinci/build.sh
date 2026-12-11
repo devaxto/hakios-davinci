@@ -15,7 +15,13 @@ kernel)
     WIFI_OBJECT="$ROOT/xnu-deps/build/ath10k/out/ath10k.o" ./xnu-build.sh -j"${JOBS:-8}"
     ;;
 loader) ./xnuloader/build.sh ;;
-images)
+images|wifi-images)
+    if [[ $1 == wifi-images ]]; then
+        : "${MPSS_FW:?Set MPSS_FW to the local davinci firmware directory}"
+        : "${WIFI_BDF:?Set WIFI_BDF to the board file selected by this phone}"
+        python3 devices/davinci/check-wifi-firmware.py --prepare "$MPSS_FW" "$WIFI_BDF"
+        export FLASHBOOT=prepared SYSTEM=1
+    fi
     GL=1 REST=1 QUIET=1 OSLOG= RC="$ROOT/userland/rc.launchd" \
     RC_JOBS="$ROOT/devices/davinci/davinci.jobs" userland/build.sh
     ;;
@@ -24,6 +30,16 @@ boot)
     python3 xnuloader/mkpayload.py -o out/davinci/usb-payload.bin loader.efi=xnuloader/loader.efi --cmdline "platform=davinci" --usb
     python3 mkxnuimg.py -p out/davinci/usb-payload.bin -o out/davinci/boot.img
     ;;
+wifi-run)
+    : "${WIFI_BDF:?Set WIFI_BDF to the board file used for wifi-images}"
+    case $WIFI_BDF in
+        bd_davinci.bin|bd_wlan.bin|bd_f10cn.bin|bd_f10gl.bin|bd_f11cn.bin|bd_f11gl.bin) ;;
+        *) echo "Unsupported davinci board filename: $WIFI_BDF" >&2; exit 1 ;;
+    esac
+    export XL_SECS="${XL_SECS:-180}"
+    export XL_CMDLINE="gic_timer_irq=19 cpus=8 gpu=0 touchscreen=1 buttons=1 modem=0 adsp=0 ufs=0 ufs_write=0 var_store=0 root_apfs=md0,c=1 wifi_step=15 wifi_lx=2 wifi_ba=1 wifi_wide=1 wifi_new=99 wifi_pause=0 wifi_ask=1 wifi_smmu=2 wifi_keep=1 wifi_wait=10 wifi_listen=15 wifi_bdf=$WIFI_BDF"
+    ./xl run
+    ;;
 run) ./xl run ;;
-*) echo "usage: $0 {kernel|loader|images|boot|run}" >&2; exit 2 ;;
+*) echo "usage: $0 {kernel|loader|images|wifi-images|boot|run|wifi-run}" >&2; exit 2 ;;
 esac

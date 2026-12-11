@@ -1,0 +1,5 @@
+# Let the kernel finish the Adreno bring-up before opening its user client.
+/redwood/bin/rwtouch wait 25
+/redwood/bin/metal_test davinci-gpu
+/redwood/bin/gl_test davinci
+/redwood/bin/metal_test render

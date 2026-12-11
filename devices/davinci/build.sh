@@ -15,20 +15,39 @@ kernel)
     WIFI_OBJECT="$ROOT/xnu-deps/build/ath10k/out/ath10k.o" ./xnu-build.sh -j"${JOBS:-8}"
     ;;
 loader) ./xnuloader/build.sh ;;
-images|wifi-images)
+images|wifi-images|gpu-images)
+    jobs="$ROOT/devices/davinci/davinci.jobs"
+    gl=1
+    if [[ $1 == gpu-images ]]; then
+        for name in a618_gmu.bin a630_sqe.fw a615_zap.mdt; do
+            if [[ ! -s fw-gpu/$name ]]; then
+                echo "Missing local davinci firmware: fw-gpu/$name" >&2
+                exit 1
+            fi
+        done
+        jobs="$ROOT/devices/davinci/davinci-gpu.jobs"
+        # Test the GPU from the demo process without assigning it to the compositor.
+        gl=test
+        export FLASHBOOT=prepared SYSTEM=1
+    fi
     if [[ $1 == wifi-images ]]; then
         : "${MPSS_FW:?Set MPSS_FW to the local davinci firmware directory}"
         : "${WIFI_BDF:?Set WIFI_BDF to the board file selected by this phone}"
         python3 devices/davinci/check-wifi-firmware.py --prepare "$MPSS_FW" "$WIFI_BDF"
         export FLASHBOOT=prepared SYSTEM=1
     fi
-    GL=1 REST=1 QUIET=1 OSLOG= RC="$ROOT/userland/rc.launchd" \
-    RC_JOBS="$ROOT/devices/davinci/davinci.jobs" userland/build.sh
+    GL="$gl" REST=1 QUIET=1 OSLOG= RC="$ROOT/userland/rc.launchd" \
+    RC_JOBS="$jobs" userland/build.sh
     ;;
 boot)
     mkdir -p out/davinci
     python3 xnuloader/mkpayload.py -o out/davinci/usb-payload.bin loader.efi=xnuloader/loader.efi --cmdline "platform=davinci" --usb
     python3 mkxnuimg.py -p out/davinci/usb-payload.bin -o out/davinci/boot.img
+    ;;
+gpu-run)
+    export XL_SECS="${XL_SECS:-180}"
+    export XL_CMDLINE="gic_timer_irq=19 cpus=8 gpu=1 davinci_gpu=1 wifi=0 modem=0 adsp=0 ufs=0 ufs_write=0 var_store=0 root_apfs=md0,c=1"
+    ./xl run
     ;;
 wifi-run)
     : "${WIFI_BDF:?Set WIFI_BDF to the board file used for wifi-images}"
@@ -41,5 +60,5 @@ wifi-run)
     ./xl run
     ;;
 run) ./xl run ;;
-*) echo "usage: $0 {kernel|loader|images|wifi-images|boot|run|wifi-run}" >&2; exit 2 ;;
+*) echo "usage: $0 {kernel|loader|images|wifi-images|gpu-images|boot|run|wifi-run|gpu-run}" >&2; exit 2 ;;
 esac

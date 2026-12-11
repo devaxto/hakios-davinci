@@ -32,3 +32,18 @@ L'esperimento Raphael V24 implementa Metal per iOS 16.5 con AIR → SPIR-V → V
 ## Build sperimentale
 
 Il branch include il backend XNU SM7150. Per la prova del kernel, usare `gpu=1 davinci_gpu=1` in un avvio in RAM e fornire in `fw-gpu/` il firmware OEM della propria Adreno 618. Il backend importa la sequenza del Pixel 4a e deve essere misurato su davinci. Il backend Metal V24 descritto sopra richiede ancora l'integrazione con il trasporto GPU di davinci.
+
+### Collaudo automatico in RAM
+
+Con il toolchain e gli input iOS 16.5 configurati, preparare `fw-gpu/` con `a618_gmu.bin`, `a630_sqe.fw`, `a615_zap.mdt` e i segmenti OEM `a615_zap.bNN` del proprio telefono. Il profilo abilita la GPU nel processo di test e lascia al compositore il suo percorso normale.
+
+```bash
+bash devices/davinci/build.sh gpu-images
+mkdir -p out/davinci
+cat userland/flashboot.apfs userland/system.apfs > out/davinci/gpu-resident.apfs
+# Con il loader davinci già avviato:
+./xl ramdisk out/davinci/gpu-resident.apfs
+bash devices/davinci/build.sh gpu-run
+```
+
+Il log mostra in ordine il chip ID esposto da HakiosGPU, il risultato del triangolo OpenGL ES offscreen e il risultato della prova Metal. OpenGL ES passa solo con un renderer Adreno 618, zero errori GL e campioni attesi per sfondo e triangolo. Sul branch attuale la prova Metal serve a rilevare l'assenza del plug-in o a collaudarlo quando verrà integrato.

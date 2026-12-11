@@ -84,6 +84,15 @@ jobs:
             exit 1
           }
 
+      - name: Check iOS GPU diagnostics
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          source ./xnu-env.sh
+          SDK="$THEOS/sdks/iPhoneOS16.5.sdk"
+          xnu-clang -arch arm64 -isysroot "$SDK" -fsyntax-only userland/src/gl_test.c
+          xnu-clang -arch arm64 -isysroot "$SDK" -fobjc-arc -Wno-deprecated-declarations -fsyntax-only userland/src/metal_test.m
+
       - name: Build ath10k + SAE Wi-Fi object (WCN3990)
         run: |
           set -eo pipefail

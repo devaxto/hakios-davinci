@@ -3263,9 +3263,34 @@ gpu_block_stop(void)
  * end of a run, a panic). Only the two writes that keep the GMU out of memory that is no longer
  * its to use.
  */
+/* The SM7150 backend owns the complete GPU lifecycle once selected. */
+static bool davinci_gpu_selected;
+extern void davinci_adreno_quiesce(void);
+extern void davinci_gpu_stop(void);
+extern void davinci_adreno_stop(void);
+extern bool davinci_gpu_ready(void);
+extern bool davinci_gpu_parameter(uint32_t which, uint64_t *value);
+extern uint64_t davinci_gpu_address(uint64_t size);
+extern void davinci_gpu_address_free(uint64_t address, uint64_t size);
+extern bool davinci_gpu_map(uint64_t address, uint64_t phys, bool read_only);
+extern void davinci_gpu_mapped(void);
+extern void davinci_gpu_unmap(uint64_t address, uint64_t size);
+extern void davinci_gpu_to_memory(void *start, uint64_t size);
+extern bool davinci_gpu_done(uint32_t fence);
+extern uint32_t davinci_gpu_last(void);
+extern void davinci_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7]);
+extern uint32_t davinci_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count);
+extern void davinci_gpu_report(const char *why);
+extern void davinci_adreno_minute(void);
+extern void davinci_adreno_init(void);
+
 void
 hakios_adreno_quiesce(void)
 {
+	if (davinci_gpu_selected) {
+		davinci_adreno_quiesce();
+		return;
+	}
 	if (cx_off) {
 		return;
 	}
@@ -3349,6 +3374,10 @@ static void gpu_block_stop(void);
 void
 hakios_gpu_stop(void)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_stop();
+		return;
+	}
 	if (gpu_kept) {
 		uint32_t waited = 0;
 
@@ -3373,6 +3402,10 @@ hakios_gpu_stop(void)
 void
 hakios_adreno_stop(void)
 {
+	if (davinci_gpu_selected) {
+		davinci_adreno_stop();
+		return;
+	}
 	uint32_t dirty = 0;
 
 	if (gpu_kept && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
@@ -3383,6 +3416,9 @@ hakios_adreno_stop(void)
 bool
 hakios_gpu_ready(void)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_ready();
+	}
 	return gpu_kept;
 }
 
@@ -3390,6 +3426,9 @@ hakios_gpu_ready(void)
 bool
 hakios_gpu_parameter(uint32_t which, uint64_t *value)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_parameter(which, value);
+	}
 	switch (which) {
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
 	case 0x08:                              /* PP_PGTABLE */
@@ -3434,6 +3473,9 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
 uint64_t
 hakios_gpu_address(uint64_t size)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_address(size);
+	}
 	size = (size + 0xffff) & ~0xffffull;
 	for (unsigned i = 0; i < gpu_free_count; i++) {
 		if (gpu_free[i].size >= size) {
@@ -3453,6 +3495,10 @@ hakios_gpu_address(uint64_t size)
 void
 hakios_gpu_address_free(uint64_t address, uint64_t size)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_address_free(address, size);
+		return;
+	}
 	unsigned at;
 
 	size = (size + 0xffff) & ~0xffffull;
@@ -3478,18 +3524,29 @@ hakios_gpu_address_free(uint64_t address, uint64_t size)
 bool
 hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_map(address, phys, read_only);
+	}
 	return space_map(&core_space, address, phys, PTE_CORE | (read_only ? PTE_READ_ONLY : 0));
 }
 
 void
 hakios_gpu_mapped(void)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_mapped();
+		return;
+	}
 	space_commit(&core_space);
 }
 
 void
 hakios_gpu_unmap(uint64_t address, uint64_t size)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_unmap(address, size);
+		return;
+	}
 	uint32_t context = smmu_context(&core_space);
 
 	for (uint64_t offset = 0; offset < size; offset += 4096) {
@@ -3506,6 +3563,10 @@ hakios_gpu_unmap(uint64_t address, uint64_t size)
 void
 hakios_gpu_to_memory(void *start, uint64_t size)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_to_memory(start, size);
+		return;
+	}
 	to_memory((vm_offset_t)start, size);
 }
 
@@ -3513,6 +3574,9 @@ hakios_gpu_to_memory(void *start, uint64_t size)
 bool
 hakios_gpu_done(uint32_t fence)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_done(fence);
+	}
 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
 
 	to_memory((vm_offset_t)word, 4);
@@ -3522,6 +3586,9 @@ hakios_gpu_done(uint32_t fence)
 uint32_t
 hakios_gpu_last(void)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_last();
+	}
 	return gpu_fence;
 }
 
@@ -3577,6 +3644,10 @@ gpu_times(void)
 void
 hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_worked(microseconds, submissions, by);
+		return;
+	}
 	gpu_times();
 	*microseconds = gpu_ticks * 10 / 192;
 	*submissions = gpu_timed_count;
@@ -3594,6 +3665,9 @@ hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 uint32_t
 hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 {
+	if (davinci_gpu_selected) {
+		return davinci_gpu_submit(addresses, words, count);
+	}
 	uint32_t wanted = 26 + 4 * count, room = 0;
 
 	for (int i = 0; i < 20000; i++) {
@@ -3639,6 +3713,10 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 void
 hakios_gpu_report(const char *why)
 {
+	if (davinci_gpu_selected) {
+		davinci_gpu_report(why);
+		return;
+	}
 	uint32_t context = smmu_context(&core_space);
 
 	printf("adreno: gpu: %s: submission %u is the last, the core has done %u; ring: read up to %u, written up to %u; status "
@@ -3684,6 +3762,10 @@ static struct block tsens0 = { "tsens0", 0x0c263000, 0x200 };
 void
 hakios_adreno_minute(void)
 {
+	if (davinci_gpu_selected) {
+		davinci_adreno_minute();
+		return;
+	}
 	int32_t tenths[2];
 
 	if (!gpu_kept) {
@@ -4125,9 +4207,12 @@ hakios_adreno_init(void)
 		display_probe();
 	}
 	if (hakios_is_davinci()) {
-		if ((PE_parse_boot_argn("gpu", &only, sizeof(only)) && only) ||
-		    (PE_parse_boot_argn("adreno", &last_step, sizeof(last_step)) && last_step != 0)) {
-			printf("adreno: davinci Adreno 618 (0x5000000): SM7150 GMU/GPUCC bring-up sequence not yet wired; software renderer stays active\n");
+		uint32_t experimental = 0;
+
+		if (PE_parse_boot_argn("davinci_gpu", &experimental, sizeof(experimental)) &&
+		    experimental == 1) {
+			davinci_gpu_selected = true;
+			davinci_adreno_init();
 		}
 		return;
 	}

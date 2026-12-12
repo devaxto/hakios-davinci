@@ -54,11 +54,14 @@ static void radio_space_faults(void) { }
 static unsigned permissions;
 static bool icnss_rails_touched;
 static bool icnss_qdss_touched;
-static bool hakios_is_raphael(void) { return true; }
+static bool davinci;
+static bool hakios_is_davinci(void) { return davinci; }
+static bool is_icnss(void) { return true; }
+static uint64_t expected_msa(void) { return davinci ? 0x97d00000ULL : 0x8bc00000ULL; }
 static void icnss_rail_status(void) { }
 static bool icnss_power(bool on) { icnss_rails_touched=on;return true; }
 static bool scm_memory_permission(uint64_t addr,uint32_t size,uint32_t src,uint32_t dst,uint32_t perm) {
- assert(addr>=0x8bc00000&&addr+size<=0x8bd80000);
+ assert(addr>=expected_msa()&&addr+size<=expected_msa()+0x180000);
  if(perm==6) assert(src==(1u<<3)&&dst==((1u<<15)|(1u<<24)|(1u<<25)));
  else assert(perm==7&&dst==(1u<<3));
  permissions++;return true;
@@ -91,10 +94,10 @@ static int qrtr_send(struct hakios_qrtr_port *p,uint32_t node,uint32_t remote,co
   if(mode==16&&p==&board_port){response[10]=1;response[12]=90;}
   if(mode>=11&&mode<=15){response[14]=0x10;response[15]=mode==13?7:8;response[17]=mode==11?2:mode==12?1:0;length=25;response[5]=length-7;if(mode==14)response[15]=9;if(mode==15){response[25]=0x10;response[26]=0;response[27]=0;length=28;response[5]=length-7;}}
  } else if(message==0x2d) {size_t n;uint64_t addr;
-  const uint8_t *a=qmi_field(request,size,1,&n);assert(a&&n==8);memcpy(&addr,a,8);assert(addr==0x8bc00000);
+  const uint8_t *a=qmi_field(request,size,1,&n);assert(a&&n==8);memcpy(&addr,a,8);assert(addr==expected_msa());
   a=qmi_field(request,size,2,&n);assert(a&&n==4&&qmi_number(a)==0x180000);
   response[14]=3;response[15]=14;response[16]=0;response[17]=1;length=31;
-  uint64_t region=0x8bc00000;uint32_t bytes=0x180000;
+  uint64_t region=expected_msa();uint32_t bytes=0x180000;
   if(mode==3)region--;
   if(mode==4)bytes++;
   if(mode==5)bytes=0;
@@ -126,7 +129,8 @@ static int qrtr_send(struct hakios_qrtr_port *p,uint32_t node,uint32_t remote,co
  wlfw_receive(NULL,0,remote,response,length);return 0;
 }
 '''+s[s.index('static struct { uint64_t address; uint32_t size, owners; } icnss_regions'):s.index('static void\nicnss_dump_strings')]+functions['icnss_memory_stop']+'\n'+functions['icnss_call']+'\n'+functions['icnss_board_data']+'\n'+functions['icnss_default_board']+'\n'+functions['icnss_bootstrap']+r'''
-int main(void) {
+int main(int argc, char **argv) {
+ davinci=argc==2 && !strcmp(argv[1],"davinci");
  wlfw_service(NULL,true,0x45,1,0,0,92);assert(wlfw_port==92);wlfw_service(NULL,false,0x45,1,0,0,85);assert(wlfw_port==92);wlfw_service(NULL,true,0x45,1,0,0,85);
  wlfw_connected=true;
  wlfw_service(NULL,true,0x45,1,0,0,92);assert(wlfw_port==85);
@@ -156,4 +160,5 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix='wifi-icnss-') as tmp:
  p=Path(tmp);(p/'check.c').write_text(code)
  subprocess.run(['cc','-std=gnu11','-O1','-g','-fsanitize=address,undefined',str(p/'check.c'),'-o',str(p/'check')],check=True)
- subprocess.run([str(p/'check')],check=True)
+ for board in ('raphael', 'davinci'):
+  subprocess.run([str(p/'check'), board],check=True)

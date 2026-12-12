@@ -31,7 +31,7 @@
  * runs a filter kernel over four pixels and the result is read back. It is the one thing here that
  * can answer "can this system process an image at all", which the camera and Photos both need.
  *
- *   usage: metal_test
+ *   usage: metal_test [davinci-gpu|render]
  */
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreImage/CoreImage.h>
@@ -310,6 +310,160 @@ the_device(void)
 	    (int)[device supportsFamily:MTLGPUFamilyApple1], (int)[device supportsFamily:MTLGPUFamilyApple4]);
 }
 
+/*
+ * HakiosGPU exposes the MSM DRM GET_PARAM request as an IOKit struct call.
+ * Query the ID separately from Metal so bring-up can check the kernel first.
+ */
+static int
+davinci_gpu(void)
+{
+	enum { get_param = 0x40, msm_pipe_3d = 0x10, msm_param_chip_id = 0x03 };
+	const uint32_t adreno_618 = 0x06010800;
+	struct {
+		uint32_t pipe, param;
+		uint64_t value;
+		uint32_t len, pad;
+	} request = { .pipe = msm_pipe_3d, .param = msm_param_chip_id };
+	_Static_assert(sizeof(request) == 24, "HakiosGPU GET_PARAM layout");
+
+	io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
+	    IOServiceMatching("HakiosGPU"));
+	if (service == IO_OBJECT_NULL) {
+		fprintf(stderr, "metal_test: HakiosGPU service absent; check Adreno bring-up logs\n");
+		return 1;
+	}
+
+	io_connect_t connection = IO_OBJECT_NULL;
+	kern_return_t status = IOServiceOpen(service, mach_task_self(), 0, &connection);
+	IOObjectRelease(service);
+	if (status != KERN_SUCCESS) {
+		fprintf(stderr, "metal_test: opening HakiosGPU failed: %#x\n", (unsigned)status);
+		return 1;
+	}
+
+	size_t reply_size = sizeof(request);
+	status = IOConnectCallStructMethod(connection, get_param,
+	    &request, sizeof(request), &request, &reply_size);
+	IOServiceClose(connection);
+	if (status != KERN_SUCCESS || reply_size != sizeof(request)) {
+		fprintf(stderr, "metal_test: chip ID query failed: %#x, reply %zu bytes\n",
+		    (unsigned)status, reply_size);
+		return 1;
+	}
+
+	/* The kernel packs the speed bin in the high 32 bits. */
+	uint32_t chip_id = (uint32_t)request.value;
+	printf("metal_test: HakiosGPU chip ID %#010x\n", (unsigned)chip_id);
+	if (chip_id != adreno_618) {
+		fprintf(stderr, "metal_test: expected davinci Adreno 618 (%#010x)\n", (unsigned)adreno_618);
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * Run in its own process with a timeout. The clear and draw use different
+ * colors so a backend that only implements clears cannot pass the readback.
+ */
+static int
+metal_render(void)
+{
+	id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+	if (device == nil) {
+		fprintf(stderr, "metal_test: no Metal device for render test\n");
+		return 1;
+	}
+	printf("metal_test: rendering on %s\n", device.name.UTF8String);
+
+	NSString *source = @"#include <metal_stdlib>\n"
+	    "using namespace metal;\n"
+	    "vertex float4 vs(uint i [[vertex_id]]) {\n"
+	    "  const float2 p[] = {float2(-1,-1), float2(3,-1), float2(-1,3)};\n"
+	    "  return float4(p[i], 0, 1);\n"
+	    "}\n"
+	    "fragment float4 fs() { return float4(0, 1, 0, 1); }\n";
+	NSError *error = nil;
+	id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+	if (library == nil) {
+		fprintf(stderr, "metal_test: shader compilation failed: %s\n",
+		    error ? error.description.UTF8String : "no error detail");
+		return 1;
+	}
+
+	MTLRenderPipelineDescriptor *pipeline_desc = [MTLRenderPipelineDescriptor new];
+	pipeline_desc.vertexFunction = [library newFunctionWithName:@"vs"];
+	pipeline_desc.fragmentFunction = [library newFunctionWithName:@"fs"];
+	pipeline_desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	if (pipeline_desc.vertexFunction == nil || pipeline_desc.fragmentFunction == nil) {
+		fprintf(stderr, "metal_test: compiled library is missing a shader entry point\n");
+		return 1;
+	}
+	error = nil;
+	id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:pipeline_desc
+	    error:&error];
+	if (pipeline == nil) {
+		fprintf(stderr, "metal_test: render pipeline creation failed: %s\n",
+		    error ? error.description.UTF8String : "no error detail");
+		return 1;
+	}
+
+	enum { width = 16, height = 16, channels = 4 };
+	MTLTextureDescriptor *texture_desc = [MTLTextureDescriptor
+	    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	    width:width height:height mipmapped:NO];
+	texture_desc.storageMode = MTLStorageModeShared;
+	texture_desc.usage = MTLTextureUsageRenderTarget;
+	id<MTLTexture> texture = [device newTextureWithDescriptor:texture_desc];
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	id<MTLCommandBuffer> commands = [queue commandBuffer];
+	if (texture == nil || commands == nil) {
+		fprintf(stderr, "metal_test: could not allocate a target or command buffer\n");
+		return 1;
+	}
+
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = texture;
+	pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+	pass.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+	if (encoder == nil) {
+		fprintf(stderr, "metal_test: could not create a render encoder\n");
+		return 1;
+	}
+
+	[encoder setRenderPipelineState:pipeline];
+	[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[encoder endEncoding];
+	printf("metal_test: submitting render commands\n");
+	[commands commit];
+	[commands waitUntilCompleted];
+	if (commands.status != MTLCommandBufferStatusCompleted) {
+		NSError *command_error = commands.error;
+		fprintf(stderr, "metal_test: render commands ended with status %lu: %s\n",
+		    (unsigned long)commands.status,
+		    command_error ? command_error.description.UTF8String : "no error detail");
+		return 1;
+	}
+
+	uint8_t pixels[height][width][channels] = { 0 };
+	[texture getBytes:pixels bytesPerRow:sizeof(pixels[0])
+	    fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
+	for (unsigned y = 0; y < height; y++) {
+		for (unsigned x = 0; x < width; x++) {
+			const uint8_t *pixel = pixels[y][x];
+			if (pixel[0] != 0 || pixel[1] != 255 || pixel[2] != 0 || pixel[3] != 255) {
+				fprintf(stderr, "metal_test: pixel (%u,%u) was %u %u %u %u, expected 0 255 0 255\n",
+				    x, y, (unsigned)pixel[0], (unsigned)pixel[1],
+				    (unsigned)pixel[2], (unsigned)pixel[3]);
+				return 1;
+			}
+		}
+	}
+	printf("metal_test: Metal render passed (%u pixels)\n", (unsigned)(width * height));
+	return 0;
+}
+
 /* What iOS publishes about graphics besides: artwork, not rendering (see the note above). */
 static void
 gestalt(void)
@@ -519,7 +673,13 @@ main(int argc, char **argv)
 
 	/* one question, asked by a process of its own (see in_a_new_process) */
 	if (argc > 1) {
-		if (strcmp(argv[1], "ci-default") == 0) {
+		if (strcmp(argv[1], "davinci-gpu") == 0) {
+			return davinci_gpu();
+		} else if (strcmp(argv[1], "render") == 0) {
+			@autoreleasepool {
+				return metal_render();
+			}
+		} else if (strcmp(argv[1], "ci-default") == 0) {
 			coreimage();
 		} else if (strcmp(argv[1], "ci-software") == 0) {
 			coreimage_options = @{ @"kCIContextUseSoftwareRenderer": @YES };
@@ -545,6 +705,7 @@ main(int argc, char **argv)
 	gpu_services();
 	printf("metal_test: the device a program gets\n");
 	the_device();
+	in_a_new_process("a Metal render with pixel readback", "render", 30);
 	printf("metal_test: what iOS publishes about graphics (artwork, not rendering)\n");
 	gestalt();
 	printf("metal_test: CoreImage, which has a path without Metal\n");

@@ -1,0 +1,6 @@
+# The AIR probe prints the Gallium renderer before reporting the shader readback.
+/redwood/bin/rwtouch wait 25
+/redwood/bin/metal_test davinci-gpu
+/redwood/bin/gl_test davinci
+/redwood/bin/air_run --disasm /System/Library/Extensions/AppleMetalGLRenderer.bundle/default.metallib clearFragment01
+/redwood/bin/metal_test render

@@ -3657,7 +3657,14 @@ mpss_storage_prepare(void)
 		uint64_t size = 0;
 		const uint8_t *data = image_file(files[i], &size);
 		uint32_t expected = i == 3 ? 0x40000 : 0x800000;
-		if (!data || size != expected || !(rmtfs.files[i].data = kalloc_data(size, Z_WAITOK))) return false;
+		if (!data || size != expected) {
+			printf("wifi: RMTFS needs %s (%u bytes, found %llu)\n", files[i], expected, size);
+			return false;
+		}
+		if (!(rmtfs.files[i].data = kalloc_data(size, Z_WAITOK))) {
+			printf("wifi: RMTFS could not allocate a RAM copy of %s\n", files[i]);
+			return false;
+		}
 		memcpy(rmtfs.files[i].data, data, size); rmtfs.files[i].size = (uint32_t)size;
 	}
 	/* The loader owns the static RAM image; this plain file reserves DMA pages below 4 GiB without borrowing firmware RAM. */

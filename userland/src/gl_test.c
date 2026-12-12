@@ -6,6 +6,7 @@
  *
  *   gl_test [SECONDS [WIDTH HEIGHT]]   keep the picture on the panel for so long (default 6: the
  *                                      window server draws over it with its next frame)
+ *   gl_test davinci  validate Adreno 618 and the offscreen triangle readback
  *   gl_test fill [WIDTH HEIGHT]        no picture: how long the GPU takes over a frame of that size
  *                                      (default 1125 x 2436, what the window server draws), by what
  *                                      is in it -- see fill()
@@ -23,6 +24,7 @@
 typedef struct osmesa_context *OSMesaContext;
 extern OSMesaContext OSMesaCreateContextAttribs(const int *attributes, OSMesaContext share);
 extern unsigned char OSMesaMakeCurrent(OSMesaContext context, void *buffer, unsigned type, int width, int height);
+extern void OSMesaDestroyContext(OSMesaContext context);
 
 extern const unsigned char *glGetString(unsigned name);
 extern unsigned glGetError(void);
@@ -78,6 +80,7 @@ extern void glReadPixels(int x, int y, int width, int height, unsigned format, u
 #define GL_RGBA                         0x1908
 #define GL_VENDOR                       0x1f00
 #define GL_RENDERER                     0x1f01
+#define GL_NO_ERROR                     0
 #define GL_VERSION                      0x1f02
 #define GL_NEAREST                      0x2600
 #define GL_TEXTURE_MAG_FILTER           0x2800
@@ -245,6 +248,21 @@ fill(int width, int height)
 	printf("gl_test: fill: error %#x\n", glGetError());
 }
 
+/* Sample well away from edges so rasterization tie-breaking cannot affect the result. */
+static int
+davinci_readback_ok(const uint8_t *pixels, unsigned width, unsigned height)
+{
+	const uint8_t *corner = pixels;
+	const uint8_t *red = pixels + 4 * (width * (height * 22 / 100) + width * 15 / 100);
+	const uint8_t *green = pixels + 4 * (width * (height * 22 / 100) + width * 85 / 100);
+	const uint8_t *blue = pixels + 4 * (width * (height * 80 / 100) + width / 2);
+
+	return corner[0] >= 24 && corner[0] <= 28 && corner[1] >= 24 && corner[1] <= 28 &&
+	       corner[2] >= 49 && corner[2] <= 53 && corner[3] == 255 &&
+	       red[0] > 200 && green[1] > 200 && blue[2] > 200 &&
+	       red[3] == 255 && green[3] == 255 && blue[3] == 255;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -257,8 +275,12 @@ main(int argc, char **argv)
 		0.0f, 0.7f, 0, 0, 1,
 	};
 	static unsigned char window[16 * 16 * 4];
+	const int davinci = argc == 2 && strcmp(argv[1], "davinci") == 0;
 	int seconds = argc > 1 ? atoi(argv[1]) : 6, width = argc > 3 ? atoi(argv[2]) : 1080;
 	int height = argc > 3 ? atoi(argv[3]) : 2400;
+	if (davinci) {
+		width = height = 128;
+	}
 	unsigned texture = 0, framebuffer = 0, program, coloured = 0;
 	uint8_t *drawn, *shown;
 	uint64_t began, drew, read;
@@ -272,8 +294,16 @@ main(int argc, char **argv)
 		printf("gl_test: no OpenGL ES context\n");
 		return 1;
 	}
-	printf("gl_test: %s; %s; %s\n", (const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER),
-	    (const char *)glGetString(GL_VERSION));
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	printf("gl_test: %s; %s; %s\n", (const char *)glGetString(GL_VENDOR),
+	    renderer != NULL ? renderer : "(no renderer)", (const char *)glGetString(GL_VERSION));
+	if (davinci && (renderer == NULL ||
+	    (strstr(renderer, "FD618") == NULL && strstr(renderer, "Adreno (TM) 618") == NULL &&
+	    strstr(renderer, "Adreno 618") == NULL))) {
+		fprintf(stderr, "gl_test: FAIL: expected Adreno 618 hardware renderer\n");
+		OSMesaDestroyContext(context);
+		return 1;
+	}
 	if (argc > 1 && strcmp(argv[1], "fill") == 0) {
 		fill(argc > 3 ? atoi(argv[2]) : 1125, argc > 3 ? atoi(argv[3]) : 2436);
 		return 0;
@@ -320,13 +350,27 @@ main(int argc, char **argv)
 	drew = now_ms();
 
 	drawn = malloc((size_t)width * (size_t)height * 4);
-	shown = malloc((size_t)width * (size_t)height * 4);
-	if (drawn == NULL || shown == NULL) {
+	if (drawn == NULL) {
 		return 1;
 	}
 	memset(drawn, 0x55, (size_t)width * (size_t)height * 4);
 	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, drawn);
 	read = now_ms();
+	if (davinci) {
+		unsigned error = glGetError();
+		int passed = error == GL_NO_ERROR && davinci_readback_ok(drawn, width, height);
+
+		printf("gl_test: %s: Adreno 618 triangle readback (GL error %#x)\n",
+		    passed ? "PASS" : "FAIL", error);
+		free(drawn);
+		OSMesaDestroyContext(context);
+		return passed ? 0 : 1;
+	}
+	shown = malloc((size_t)width * (size_t)height * 4);
+	if (shown == NULL) {
+		free(drawn);
+		return 1;
+	}
 	/* the panel's rows go down and its pixels are blue first */
 	for (int y = 0; y < height; y++) {
 		const uint8_t *from = drawn + (size_t)(height - 1 - y) * (size_t)width * 4;
